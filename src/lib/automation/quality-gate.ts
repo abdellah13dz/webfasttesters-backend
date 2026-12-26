@@ -49,7 +49,7 @@ function sentences(text: string): string[] {
   return text.split(/(?<=[.!?])\s+/);
 }
 
-const NEGATED = /\b(no|not|never|cannot|can't|don't|doesn't|nobody|without|avoid|beware|walk away|unrealistic|false)\b/i;
+const NEGATED = /\b(no|not|never|cannot|can't|don't|doesn't|nobody|without|avoid|beware|walk away|absence|unrealistic|false)\b/i;
 
 function findClaim(text: string, pattern: RegExp): string | undefined {
   return sentences(text).find((s) => pattern.test(s) && !NEGATED.test(s) && !/\?[."'\s]*$/.test(s));
