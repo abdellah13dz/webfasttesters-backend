@@ -15,6 +15,13 @@ import {
   buildPublicArticleUrl,
   verifyPublishedArticleAccessible,
 } from '../../../lib/automation/public-url.js';
+import {
+  blockingIssues,
+  checkArticleQuality,
+  newBlockingIssues,
+  qualityGateMode,
+  type GateIssue,
+} from '../../../lib/automation/quality-gate.js';
 import { withIdempotency } from '../../../lib/automation/with-idempotency.js';
 import { fail, ok } from '../../../lib/automation/response.js';
 import { writeAuditLog } from '../../../middleware/auditAdmin.js';
@@ -37,6 +44,32 @@ function clientIp(req: AutomationRequest): string | null {
     return forwarded.split(',')[0]?.trim() || null;
   }
   return req.ip || req.socket.remoteAddress || null;
+}
+
+function publishedTitles() {
+  return db.article.findMany({
+    where: { status: PUBLISHED },
+    select: { slug: true, title: true },
+  });
+}
+
+/** Keeps the reasons in the audit log, so a held article can be explained later. */
+function logHeldArticle(
+  req: AutomationRequest,
+  requestId: unknown,
+  articleId: string,
+  action: string,
+  issues: GateIssue[]
+) {
+  void writeAuditLog({
+    userId: req.automationKey?.id,
+    userEmail: `automation:${req.automationKey?.name ?? 'unknown'}`,
+    action,
+    entity: 'automation_blog',
+    entityId: articleId,
+    metadata: { request_id: requestId, issues },
+    ip: clientIp(req),
+  });
 }
 
 /** POST /drafts/:id/publish */
@@ -82,6 +115,19 @@ router.post(
         const readyError = validatePublishReady(existing);
         if (readyError) {
           fail(res, 400, readyError);
+          return;
+        }
+
+        const gate = qualityGateMode();
+        const issues =
+          gate === 'off' ? [] : checkArticleQuality(existing, await publishedTitles());
+        if (gate === 'block' && blockingIssues(issues).length > 0) {
+          logHeldArticle(req, res.locals.requestId, existing.id, 'quality_gate_held', issues);
+          fail(res, 422, 'Kept as a draft: the article did not pass the editorial checks', {
+            article_id: existing.id,
+            status: DRAFT,
+            issues,
+          });
           return;
         }
 
@@ -146,6 +192,7 @@ router.post(
             ...(!verification.ok ? { public_verification_error: verification.reason } : {}),
             revision_id: result.revision.id,
             revision_number: result.revision.revisionNumber,
+            quality_issues: issues,
           },
         });
       });
@@ -221,6 +268,22 @@ router.patch(
         }
 
         const data = validation.data as Record<string, unknown>;
+
+        if (qualityGateMode() === 'block') {
+          const titles = await publishedTitles();
+          const added = newBlockingIssues(
+            checkArticleQuality(existing, titles),
+            checkArticleQuality({ ...existing, ...data }, titles)
+          );
+          if (added.length > 0) {
+            logHeldArticle(req, res.locals.requestId, existing.id, 'quality_gate_edit_refused', added);
+            fail(res, 422, 'Not saved: the edit adds problems the editorial checks do not allow', {
+              article_id: existing.id,
+              issues: added,
+            });
+            return;
+          }
+        }
 
         // Preserve slug/URL by default: only change slug if explicitly provided and unique.
         if (typeof data.slug === 'string' && data.slug !== existing.slug) {

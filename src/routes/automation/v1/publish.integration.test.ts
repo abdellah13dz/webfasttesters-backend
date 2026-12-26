@@ -14,6 +14,8 @@ import type { Server } from 'node:http';
 import { applyDatabaseUrlEnv } from '../../../lib/database-url.js';
 
 applyDatabaseUrlEnv();
+// These tests publish one-line articles; quality-gate.test.ts covers the editorial checks.
+process.env.EDITORIAL_QUALITY_GATE = 'off';
 
 const enabled = process.env.AUTOMATION_PUBLISH_INTEGRATION === '1';
 
